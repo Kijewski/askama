@@ -29,6 +29,7 @@ pub enum Node<'a> {
     If(If<'a>),
     Match(Match<'a>),
     Loop(Loop<'a>),
+    While(While<'a>),
     Extends(Extends<'a>),
     BlockDef(BlockDef<'a>),
     Include(Include<'a>),
@@ -112,6 +113,7 @@ impl<'a: 'l, 'l> Node<'a> {
             "match" => Match::parse,
             "mut" => Compound::parse,
             "raw" => Raw::parse,
+            "while" => While::parse,
             _ => {
                 i.reset(&start);
                 return fail.parse_next(i);
@@ -214,6 +216,7 @@ impl<'a: 'l, 'l> Node<'a> {
             Self::Break(_, span) => *span,
             Self::Continue(_, span) => *span,
             Self::FilterBlock(node) => node.span,
+            Self::While(node) => node.span,
         }
     }
 }
@@ -568,6 +571,95 @@ pub struct Loop<'a> {
 
 impl<'a: 'l, 'l> Loop<'a> {
     fn parse(i: &mut InputStream<'a, 'l>) -> ParseResult<'a, Box<Node<'a>>> {
+        let (pws1, span) = (
+            opt(Whitespace::parse),
+            ws(keyword("for").span().map(Span::new)),
+        )
+            .parse_next(i)?;
+        let mut p = cut_node(
+            Some("for"),
+            (ws(Target::parse), ws(keyword("in")), |i: &mut _| {
+                LoopData::parse(i, span, "for", "endfor", "for-if", "for-else")
+            }),
+        );
+        let (var, _, data) = p.parse_next(i)?;
+        Ok(Box::new(Node::Loop(Self {
+            ws1: Ws(pws1, data.nws1),
+            var,
+            iter: data.expr,
+            cond: data.cond,
+            body: data.body,
+            ws2: data.ws2,
+            else_nodes: data.else_nodes,
+            ws3: data.ws3,
+            span,
+        })))
+    }
+}
+
+#[derive(Debug, PartialEq)]
+pub struct While<'a> {
+    pub ws1: Ws,
+    pub target: Option<Target<'a>>,
+    pub expr: Box<Expr<'a>>,
+    pub cond: Option<Box<Expr<'a>>>,
+    pub body: Vec<Box<Node<'a>>>,
+    pub ws2: Ws,
+    pub else_nodes: Vec<Box<Node<'a>>>,
+    pub ws3: Ws,
+    pub span: Span,
+}
+
+impl<'a: 'l, 'l> While<'a> {
+    fn parse(i: &mut InputStream<'a, 'l>) -> ParseResult<'a, Box<Node<'a>>> {
+        let (pws1, span) = (
+            opt(Whitespace::parse),
+            ws(keyword("while").span().map(Span::new)),
+        )
+            .parse_next(i)?;
+        let mut p = cut_node(
+            Some("while"),
+            (
+                opt(terminated(ws(Target::parse), ws(keyword("=")))),
+                |i: &mut _| LoopData::parse(i, span, "while", "endwhile", "while-if", "while-else"),
+            ),
+        );
+        let (target, data) = p.parse_next(i)?;
+        Ok(Box::new(Node::While(Self {
+            ws1: Ws(pws1, data.nws1),
+            target,
+            expr: data.expr,
+            cond: data.cond,
+            body: data.body,
+            ws2: data.ws2,
+            else_nodes: data.else_nodes,
+            ws3: data.ws3,
+            span,
+        })))
+    }
+}
+
+/// Everything after `{% while [let target =]`, `{% for target in`.
+#[derive(Debug, PartialEq)]
+pub struct LoopData<'a> {
+    nws1: Option<Whitespace>,
+    expr: Box<Expr<'a>>,
+    cond: Option<Box<Expr<'a>>>,
+    body: Vec<Box<Node<'a>>>,
+    ws2: Ws,
+    else_nodes: Vec<Box<Node<'a>>>,
+    ws3: Ws,
+}
+
+impl<'a: 'l, 'l> LoopData<'a> {
+    fn parse(
+        i: &mut InputStream<'a, 'l>,
+        span: Span,
+        start: &'static str,
+        end: &'static str,
+        if_kind: &'static str,
+        else_kind: &'static str,
+    ) -> ParseResult<'a, LoopData<'a>> {
         fn content<'a: 'l, 'l>(i: &mut InputStream<'a, 'l>) -> ParseResult<'a, Vec<Box<Node<'a>>>> {
             i.state.enter_loop();
             let result = Node::many(i);
@@ -575,19 +667,11 @@ impl<'a: 'l, 'l> Loop<'a> {
             result
         }
 
-        let (pws1, span) = (opt(Whitespace::parse), ws(keyword("for").span())).parse_next(i)?;
-        let span = Span::new(span);
-
-        let if_cond = preceded(
-            ws(keyword("if")),
-            cut_node(Some("for-if"), ws(|i: &mut _| Expr::parse(i, true))),
-        );
-
         let else_block = |i: &mut InputStream<'a, 'l>| {
             let mut p = preceded(
                 ws(keyword("else")),
                 cut_node(
-                    Some("for-else"),
+                    Some(else_kind),
                     (
                         opt(Whitespace::parse),
                         delimited(block_end, Node::many, block_start),
@@ -598,58 +682,46 @@ impl<'a: 'l, 'l> Loop<'a> {
             let (pws, nodes, nws) = p.parse_next(i)?;
             Ok((pws, nodes, nws))
         };
-
-        let body_and_end = |i: &mut _| {
-            let (body, (_, pws, else_block, _, nws)) = cut_node(
-                Some("for"),
-                (
-                    content,
-                    cut_node(
-                        Some("for"),
-                        (
-                            |i: &mut _| check_block_start(i, span, "for", "endfor"),
-                            opt(Whitespace::parse),
-                            opt(else_block),
-                            end_node("for", "endfor"),
-                            opt(Whitespace::parse),
-                        ),
-                    ),
-                ),
-            )
-            .parse_next(i)?;
-            Ok((body, pws, else_block, nws))
-        };
-
         let mut p = cut_node(
-            Some("for"),
+            Some(start),
             (
-                ws(Target::parse),
-                ws(keyword("in")),
+                ws(|i: &mut _| Expr::parse(i, true)),
+                opt(preceded(
+                    ws(keyword("if")),
+                    cut_node(Some(if_kind), ws(|i: &mut _| Expr::parse(i, true))),
+                )),
+                opt(Whitespace::parse),
+                block_end,
                 cut_node(
-                    Some("for"),
+                    Some(start),
                     (
-                        ws(|i: &mut _| Expr::parse(i, true)),
-                        opt(if_cond),
-                        opt(Whitespace::parse),
-                        block_end,
-                        body_and_end,
+                        content,
+                        cut_node(
+                            Some(start),
+                            (
+                                |i: &mut _| check_block_start(i, span, start, end),
+                                opt(Whitespace::parse),
+                                opt(else_block),
+                                end_node(start, end),
+                                opt(Whitespace::parse),
+                            ),
+                        ),
                     ),
                 ),
             ),
         );
-        let (var, _, (iter, cond, nws1, _, (body, pws2, else_block, nws2))) = p.parse_next(i)?;
+        let (expr, cond, nws1, (), loop_body_and_end) = p.parse_next(i)?;
+        let (body, (_, pws2, else_block, _, nws2)) = loop_body_and_end;
         let (nws3, else_nodes, pws3) = else_block.unwrap_or_default();
-        Ok(Box::new(Node::Loop(Self {
-            ws1: Ws(pws1, nws1),
-            var,
-            iter,
+        Ok(LoopData {
+            nws1,
+            expr,
             cond,
             body,
             ws2: Ws(pws2, nws3),
             else_nodes,
             ws3: Ws(pws3, nws2),
-            span,
-        })))
+        })
     }
 }
 

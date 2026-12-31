@@ -8,7 +8,7 @@ use std::str::FromStr;
 use parser::expr::BinOp;
 use parser::node::{
     Call, Comment, Compound, Cond, CondTest, Declare, FilterBlock, If, Include, Let, Lit, Loop,
-    Match, Whitespace, Ws,
+    Match, While, Whitespace, Ws,
 };
 use parser::{Expr, Ident, LetValueOrBlock, Node, Span, Target};
 use proc_macro2::TokenStream;
@@ -137,6 +137,9 @@ impl<'a> Generator<'a, '_> {
                 }
                 Node::Loop(ref loop_block) => {
                     size_hint += self.write_loop(ctx, buf, loop_block, render_for)?;
+                }
+                Node::While(ref while_block) => {
+                    size_hint += self.write_while(ctx, buf, while_block, render_for)?;
                 }
                 Node::BlockDef(ref b) => {
                     // Rendering one block discards the code around it; only an `if` or `match`
@@ -744,6 +747,16 @@ impl<'a> Generator<'a, '_> {
             // And if the loop is entered, we arbitrarily assume that it has 3 entries.
             Ok(flushed + (then_size_hint * 3).midpoint(else_size_hint))
         })
+    }
+
+    fn write_while(
+        &mut self,
+        ctx: &Context<'a>,
+        buf: &mut Buffer,
+        while_block: &'a While<'_>,
+        render_for: RenderFor,
+    ) -> Result<SizeHint, CompileError> {
+        todo!()
     }
 
     fn write_call(

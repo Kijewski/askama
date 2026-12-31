@@ -316,6 +316,10 @@ impl TemplateInput<'_> {
                             nested.push(&l.body);
                             nested.push(&l.else_nodes);
                         }
+                        Node::While(l) => {
+                            nested.push(&l.body);
+                            nested.push(&l.else_nodes);
+                        }
                         Node::Match(m) => {
                             for arm in &m.arms {
                                 nested.push(&arm.nodes);
